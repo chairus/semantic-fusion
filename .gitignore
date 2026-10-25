@@ -1,0 +1,5 @@
+# LLM related folders
+.claude
+
+# Python virtual environment
+.venv
