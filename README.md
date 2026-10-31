@@ -18,5 +18,15 @@ Tech Stack: Python (using datafusion-python), LangChain/LlamaIndex, and any loca
 
 Run command: `python3 llm_semantic_layer.py <path_to_data>`
 
-# Improvements
-1. Prepare claude to run as an MCP server (`claude mcp serve`) and automatically send the generated prompt to it using MCP protocol.
+## Local SQL generation
+
+Start Ollama at `http://localhost:11434` and install the model you want to use.
+The CLI sends the generated prompt to `/api/generate` without an API key,
+then validates and executes the returned SQL. Only your question requires input.
+
+```bash
+python3 llm_semantic_layer.py --model llama3 resources/data/
+```
+
+`--model` defaults to `llama3`; select another model already installed in Ollama
+with this option. Request failures stop the CLI with an error.

@@ -1,9 +1,13 @@
 import os
 import unittest
+from unittest.mock import patch
+import requests
+from click import ClickException
 from click.testing import CliRunner
 from datafusion import SessionContext
 from llm_semantic_layer import (
     main,
+    send_prompt,
     discover_files,
     register_files,
     get_file_info,
@@ -11,6 +15,14 @@ from llm_semantic_layer import (
     build_prompt,
     sanitize_sql,
 )
+import logging
+
+
+logging.basicConfig(
+    level=logging.DEBUG,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+log = logging.getLogger(__name__)
 
 
 class TestGetFileInfo(unittest.TestCase):
@@ -130,9 +142,59 @@ class TestSanitizeSql(unittest.TestCase):
             sanitize_sql("SHOW TABLES")
 
 
+class TestSendPrompt(unittest.TestCase):
+    @patch("llm_semantic_layer.requests.post")
+    def test_local_generation(self, post):
+        post.return_value.json.return_value = {"response": "SELECT 1"}
+        self.assertEqual(send_prompt("question", "local-model"), "SELECT 1")
+        post.assert_called_once_with(
+            "http://localhost:11434/api/generate",
+            json={"model": "local-model", "prompt": "question", "stream": False},
+            timeout=120,
+        )
+        post.return_value.raise_for_status.assert_called_once()
+
+    @patch("llm_semantic_layer.requests.post")
+    def test_invalid_response(self, post):
+        for payload in ({}, {"response": ""}, {"response": None}):
+            post.return_value.json.return_value = payload
+            with self.assertRaisesRegex(ClickException, "Local SQL generation failed"):
+                send_prompt("question")
+
+    @patch("llm_semantic_layer.requests.post")
+    def test_connection_failure(self, post):
+        post.side_effect = requests.ConnectionError("unavailable")
+        with self.assertRaisesRegex(ClickException, "Local SQL generation failed"):
+            send_prompt("question")
+
+
 class TestCLIIntegration(unittest.TestCase):
     def setUp(self):
         self.runner = CliRunner()
+        self.generation = patch("llm_semantic_layer.send_prompt", return_value="SELECT 1")
+        self.send_prompt = self.generation.start()
+        self.addCleanup(self.generation.stop)
+
+    def test_sql_errors_are_reported(self):
+        """Report real DataFusion parsing and planning errors as CLI errors."""
+        cases = (
+            ("invalid_sql", "SELECT * FROM", "ParserError"),
+            ("missing_table", "SELECT * FROM missing_table", "missing_table"),
+        )
+        for name, query, expected_detail in cases:
+            with self.subTest(name=name), self.runner.isolated_filesystem():
+                self.send_prompt.return_value = query
+                result = self.runner.invoke(main, [], input="show data\n")
+
+                # Uncomment to inspect the output.
+                # log.error("Output: %s", result.output)
+                
+                self.assertEqual(result.exit_code, 1)
+                self.assertIn("Error: SQL execution failed:", result.output)
+                self.assertIn(expected_detail, result.output)
+                self.assertNotIn("Results:", result.output)
+                self.assertNotIn("Traceback", result.output)
+                self.assertIsInstance(result.exception, SystemExit)
 
     def test_process_files(self):
         """Test processing individual files with prompted input."""
@@ -142,13 +204,17 @@ class TestCLIIntegration(unittest.TestCase):
             with open("file2.py", "w") as f:
                 f.write("content")
 
-            # Provide input for the two click.prompt() calls
+            # Only the natural-language question is entered manually
             result = self.runner.invoke(
                 main,
                 ["file1.txt", "file2.py"],
-                input="show all data\nSELECT 1\n",
+                input="show all data\n",
             )
 
+            self.assertEqual(result.exit_code, 0, result.output)
+            self.send_prompt.assert_called_once()
+            self.assertNotIn("Enter the SQL query", result.output)
+            self.assertIn("Results:", result.output)
             self.assertIn("Found: file1 | Extension: .txt", result.output)
             self.assertIn("Found: file2 | Extension: .py", result.output)
 
@@ -164,7 +230,7 @@ class TestCLIIntegration(unittest.TestCase):
             result = self.runner.invoke(
                 main,
                 ["./my_folder"],
-                input="show data\nSELECT * FROM test_file\n",
+                input="show data\n",
             )
 
             self.assertIn("Found: test_file | Extension: .csv | Path: ", result.output)

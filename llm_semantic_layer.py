@@ -1,7 +1,7 @@
 import re
 import click
 import os
-import subprocess
+import requests
 from typing import List, Dict
 from datafusion import SessionContext
 
@@ -51,15 +51,21 @@ def build_prompt(schema: str, tables: List[str], user_query: str) -> str:
         f"Return only the SQL query, no explanation."
     )
 
-def send_prompt(prompt: str) -> str:
-    result = subprocess.run(
-        ["claude", "-p", prompt],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=30
-    )
-    return result.stdout
+def send_prompt(prompt: str, model: str = "llama3") -> str:
+    """Generate SQL using the local Ollama server without authentication."""
+    try:
+        result = requests.post(
+            "http://localhost:11434/api/generate",
+            json={"model": model, "prompt": prompt, "stream": False},
+            timeout=120,
+        )
+        result.raise_for_status()
+        sql = result.json()["response"]
+        if not isinstance(sql, str) or not sql.strip():
+            raise ValueError("Expected a non-empty SQL response.")
+        return sql
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        raise click.ClickException(f"Local SQL generation failed: {exc}") from exc
 
 
 def discover_files(paths: List[str]) -> List[Dict[str, str]]:
@@ -94,8 +100,9 @@ def register_files(ctx: SessionContext, file_data: List[Dict[str, str]]) -> None
 
 
 @click.command()
+@click.option('--model', default='gemma4:12b', show_default=True, help='Local Ollama model to use.')
 @click.argument('paths', nargs=-1, type=click.Path(exists=True))
-def main(paths: List[str]):
+def main(paths: List[str], model: str):
     """CLI to parse file names and extensions from files or directories."""
     file_data = discover_files(paths)
 
@@ -111,10 +118,7 @@ def main(paths: List[str]):
     prompt = build_prompt(schema, tables, user_query)
     click.echo(f"\nPrompt:\n{prompt}")
 
-    sql_query = click.prompt("\nEnter the SQL query")
-    
-    """Uncomment the line below once we have API keys for any LLM agent (Claude, Codex, etc.)"""
-    # sql_query = send_prompt(prompt)
+    sql_query = send_prompt(prompt, model)
 
     click.echo(sql_query)
 
@@ -124,7 +128,12 @@ def main(paths: List[str]):
         click.echo(f"Error: {e}")
         return
 
-    result = ctx.sql(sql_query)
+    try:
+        result = ctx.sql(sql_query)
+    except Exception as exc:
+        click.echo(f"Exception: {exc}")
+        raise click.ClickException(f"SQL execution failed: {exc}") from exc
+    
     click.echo("\nResults:")
     result.show()
 
