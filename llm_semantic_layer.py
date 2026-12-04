@@ -20,9 +20,6 @@ def sanitize_sql(query: str) -> str:
     if _DISALLOWED_STATEMENTS.search(query):
         raise ValueError("Only SELECT queries are permitted. Found disallowed statements.")
 
-    # if not re.match(r'^\s*SELECT\b', query, re.IGNORECASE):
-    #     raise ValueError("Only SELECT queries are permitted.")
-
     return query
 
 def get_file_info(file_path: str) -> Dict[str, str]:
@@ -118,8 +115,46 @@ def main(paths: List[str], model: str):
     prompt = build_prompt(schema, tables, user_query)
     click.echo(f"\nPrompt:\n{prompt}")
 
-    sql_query = send_prompt(prompt, model)
+    max_attempts = 3
+    attempt = 0
+    mutating_prompt = prompt
+    while True:
 
+        sql_query = send_prompt(mutating_prompt, model)
+        click.echo(sql_query)
+
+        try:
+            sql_query = sanitize_sql(sql_query)
+        except ValueError as e:
+            click.echo(f"Error: {e}")
+            return
+
+        try:
+            attempt = attempt + 1
+            result = ctx.sql(sql_query)
+            break
+        except Exception as exc:
+            click.echo(f"Exception occured: {exc}")
+            if (attempt >= max_attempts):
+                click.echo(f"Exhausted retries (max_attempts={max_attempts}, attempts={attempt}).")
+                raise click.ClickException(f"SQL execution failed: {exc}") from exc
+
+            click.echo(f"Retrying (attempts={attempt})")
+            error_message = str(exc)
+            new_prompt_builder = []
+            new_prompt_builder.append("The previous query (")
+            new_prompt_builder.append(sql_query)
+            new_prompt_builder.append(") failed with this error: ")
+            new_prompt_builder.append(error_message)
+            new_prompt_builder.append(". Please fix the SQL")
+            mutating_prompt = "".join(new_prompt_builder)
+
+    click.echo("\nResults:")
+    result.show()
+
+def send_and_apply_prompt(ctx: SessionContext, prompt: str, model: str) -> str:
+    sql_query = send_prompt(prompt, model)
+    
     click.echo(sql_query)
 
     try:
@@ -130,12 +165,10 @@ def main(paths: List[str], model: str):
 
     try:
         result = ctx.sql(sql_query)
+        return result
     except Exception as exc:
         click.echo(f"Exception: {exc}")
         raise click.ClickException(f"SQL execution failed: {exc}") from exc
-    
-    click.echo("\nResults:")
-    result.show()
 
 
 if __name__ == "__main__":
