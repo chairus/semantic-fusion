@@ -196,6 +196,23 @@ class TestCLIIntegration(unittest.TestCase):
                 self.assertNotIn("Traceback", result.output)
                 self.assertIsInstance(result.exception, SystemExit)
 
+    def test_failed_sql_is_regenerated_and_retried(self):
+        """Feed the execution error back to the model and execute its correction."""
+        self.send_prompt.side_effect = [
+            "SELECT * FROM missing_table",
+            "SELECT 1",
+        ]
+
+        result = self.runner.invoke(main, [], input="show data\n")
+
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(self.send_prompt.call_count, 2)
+        retry_prompt = self.send_prompt.call_args_list[1].args[0]
+        self.assertIn("SELECT * FROM missing_table", retry_prompt)
+        self.assertIn("failed with this error", retry_prompt)
+        self.assertIn("Retrying (attempts=1)", result.output)
+        self.assertIn("Results:", result.output)
+
     def test_process_files(self):
         """Test processing individual files with prompted input."""
         with self.runner.isolated_filesystem():
