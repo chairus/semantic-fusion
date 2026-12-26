@@ -4,6 +4,11 @@ import os
 import requests
 from typing import List, Dict
 from datafusion import SessionContext
+from app_config import load_config
+from pathlib import Path
+
+
+CONFIG = load_config()
 
 _DISALLOWED_STATEMENTS = re.compile(
     r'^\s*(DROP|DELETE|INSERT|UPDATE|CREATE|ALTER|TRUNCATE|EXEC|EXECUTE|GRANT|REVOKE|MERGE)\b',
@@ -40,6 +45,25 @@ def get_schema_description(ctx):
 
 def build_prompt(schema: str, tables: List[str], user_query: str) -> str:
     tables_list = ", ".join(tables)
+    
+    schema_definition = {
+        "Tables": tables_list,
+        "Schema": schema
+    }
+    click.echo(f"Schema definitions: {schema_definition}")
+
+    try:
+        system_prompt_path = Path(__file__).parent / CONFIG.system_prompt_path
+        with open(system_prompt_path, "r", encoding="utf-8") as f:
+            content = f.read()
+            if content:
+                click.echo(f"Using system prompt.")
+                return content.replace("{SCHEMA_PLACEHOLDER}", str(schema_definition))
+            else:
+                click.echo(f"Found empty system prompt, using the default prompt.")
+    except FileNotFoundError:
+        click.echo(f"System Prompt file doesn't exist, using the default prompt.")
+    
     return (
         f"You are a SQL expert. Given the following.\n\n"
         f"Tables: {tables_list}\n"
@@ -52,9 +76,9 @@ def send_prompt(prompt: str, model: str = "llama3") -> str:
     """Generate SQL using the local Ollama server without authentication."""
     try:
         result = requests.post(
-            "http://localhost:11434/api/generate",
+            str(CONFIG.api_url),
             json={"model": model, "prompt": prompt, "stream": False},
-            timeout=120,
+            timeout=180,
         )
         result.raise_for_status()
         sql = result.json()["response"]
@@ -119,14 +143,14 @@ def main(paths: List[str], model: str):
     attempt = 0
     mutating_prompt = prompt
     while True:
-
+        
         sql_query = send_prompt(mutating_prompt, model)
         click.echo(sql_query)
 
         try:
             sql_query = sanitize_sql(sql_query)
         except ValueError as e:
-            click.echo(f"Error: {e}")
+            click.echo(f"Error occured: {e}")
             return
 
         try:

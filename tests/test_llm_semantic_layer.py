@@ -5,6 +5,7 @@ import requests
 from click import ClickException
 from click.testing import CliRunner
 from datafusion import SessionContext
+from app_config import load_config
 from llm_semantic_layer import (
     main,
     send_prompt,
@@ -148,9 +149,9 @@ class TestSendPrompt(unittest.TestCase):
         post.return_value.json.return_value = {"response": "SELECT 1"}
         self.assertEqual(send_prompt("question", "local-model"), "SELECT 1")
         post.assert_called_once_with(
-            "http://localhost:11434/api/generate",
+            str(load_config().api_url),
             json={"model": "local-model", "prompt": "question", "stream": False},
-            timeout=120,
+            timeout=180,
         )
         post.return_value.raise_for_status.assert_called_once()
 
@@ -257,6 +258,48 @@ class TestCLIIntegration(unittest.TestCase):
             )
             self.assertIn("my_folder/another_file.json", result.output)
 
+class TestSystemPrompt(unittest.TestCase):
+    def test_no_system_prompt_file_exists(self):
+        """Test when no system prompt file exists."""
+        with CliRunner().isolated_filesystem():
+            prompt_path = os.path.abspath("resources/prompt/system_prompt.md")
+            with patch("llm_semantic_layer.CONFIG.system_prompt_path", prompt_path):
+                prompt = build_prompt("id: Int64", ["users"], "list users")
+
+        self.assertIn("You are a SQL expert", prompt)
+        self.assertIn("Tables: users", prompt)
+        self.assertIn("Schema: id: Int64", prompt)
+        self.assertIn("list users", prompt)
+
+    def test_empty_system_prompt(self):
+        """Test for empty system prompt."""
+        with CliRunner().isolated_filesystem():
+            os.makedirs("resources/prompt")
+            with open("resources/prompt/system_prompt.md", "w", encoding="utf-8"):
+                pass
+            prompt_path = os.path.abspath("resources/prompt/system_prompt.md")
+            with patch("llm_semantic_layer.CONFIG.system_prompt_path", prompt_path):
+                prompt = build_prompt("id: Int64", ["users"], "list users")
+
+        self.assertIn("You are a SQL expert", prompt)
+        self.assertIn("Tables: users", prompt)
+        self.assertIn("Schema: id: Int64", prompt)
+        self.assertIn("list users", prompt)
+
+    def test_non_empty_system_prompt(self):
+        """Test for non-empty system prompt."""
+        with CliRunner().isolated_filesystem():
+            os.makedirs("resources/prompt")
+            with open("resources/prompt/system_prompt.md", "w", encoding="utf-8") as system_prompt:
+                system_prompt.write("Custom instructions\n{SCHEMA_PLACEHOLDER}")
+            prompt_path = os.path.abspath("resources/prompt/system_prompt.md")
+            with patch("llm_semantic_layer.CONFIG.system_prompt_path", prompt_path):
+                prompt = build_prompt("id: Int64", ["users"], "list users")
+
+        self.assertIn("Custom instructions", prompt)
+        self.assertIn("'Tables': 'users'", prompt)
+        self.assertIn("'Schema': 'id: Int64'", prompt)
+        self.assertNotIn("Write a DataFusion SQL query", prompt)
 
 if __name__ == "__main__":
     unittest.main()

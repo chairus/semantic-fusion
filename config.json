@@ -1,0 +1,4 @@
+{
+  "api_url": "http://localhost:11434/api/generate",
+  "system_prompt_path": "resources/prompt/system_prompt.md"
+}

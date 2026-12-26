@@ -3,3 +3,7 @@
 
 # Python virtual environment
 .venv
+
+# Auto-generated, compiled Python bytecode
+__pycache__/
+*.py[cod]
