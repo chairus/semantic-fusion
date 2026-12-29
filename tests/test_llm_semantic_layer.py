@@ -14,6 +14,7 @@ from llm_semantic_layer import (
     get_file_info,
     get_schema_description,
     build_prompt,
+    build_system_prompt,
     sanitize_sql,
 )
 import logging
@@ -117,8 +118,8 @@ class TestBuildPrompt(unittest.TestCase):
     def test_prompt_contains_query(self):
         prompt = build_prompt("id: Int64, name: Utf8", ["users"], "show all users")
         self.assertIn("show all users", prompt)
-        self.assertIn("users", prompt)
-        self.assertIn("id: Int64", prompt)
+        self.assertNotIn("Tables:", prompt)
+        self.assertNotIn("Schema:", prompt)
 
 
 class TestSanitizeSql(unittest.TestCase):
@@ -147,10 +148,15 @@ class TestSendPrompt(unittest.TestCase):
     @patch("llm_semantic_layer.requests.post")
     def test_local_generation(self, post):
         post.return_value.json.return_value = {"response": "SELECT 1"}
-        self.assertEqual(send_prompt("question", "local-model"), "SELECT 1")
+        self.assertEqual(send_prompt("question", "local-model", "system instructions"), "SELECT 1")
         post.assert_called_once_with(
             str(load_config().api_url),
-            json={"model": "local-model", "prompt": "question", "stream": False},
+            json={
+                "model": "local-model",
+                "system": "system instructions",
+                "prompt": "question",
+                "stream": False,
+            },
             timeout=180,
         )
         post.return_value.raise_for_status.assert_called_once()
@@ -209,7 +215,9 @@ class TestCLIIntegration(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(self.send_prompt.call_count, 2)
         retry_prompt = self.send_prompt.call_args_list[1].args[0]
+        self.assertIn("show data", retry_prompt)
         self.assertIn("SELECT * FROM missing_table", retry_prompt)
+        self.assertIn("You are an expert Data Engineer", self.send_prompt.call_args_list[1].args[2])
         self.assertIn("failed with this error", retry_prompt)
         self.assertIn("Retrying (attempts=1)", result.output)
         self.assertIn("Results:", result.output)
@@ -264,12 +272,11 @@ class TestSystemPrompt(unittest.TestCase):
         with CliRunner().isolated_filesystem():
             prompt_path = os.path.abspath("resources/prompt/system_prompt.md")
             with patch("llm_semantic_layer.CONFIG.system_prompt_path", prompt_path):
-                prompt = build_prompt("id: Int64", ["users"], "list users")
+                system_prompt = build_system_prompt("id: Int64", ["users"])
 
-        self.assertIn("You are a SQL expert", prompt)
-        self.assertIn("Tables: users", prompt)
-        self.assertIn("Schema: id: Int64", prompt)
-        self.assertIn("list users", prompt)
+        self.assertIn("You are a SQL expert", system_prompt)
+        self.assertIn("Tables: users", system_prompt)
+        self.assertIn("Schema: id: Int64", system_prompt)
 
     def test_empty_system_prompt(self):
         """Test for empty system prompt."""
@@ -279,12 +286,11 @@ class TestSystemPrompt(unittest.TestCase):
                 pass
             prompt_path = os.path.abspath("resources/prompt/system_prompt.md")
             with patch("llm_semantic_layer.CONFIG.system_prompt_path", prompt_path):
-                prompt = build_prompt("id: Int64", ["users"], "list users")
+                system_prompt = build_system_prompt("id: Int64", ["users"])
 
-        self.assertIn("You are a SQL expert", prompt)
-        self.assertIn("Tables: users", prompt)
-        self.assertIn("Schema: id: Int64", prompt)
-        self.assertIn("list users", prompt)
+        self.assertIn("You are a SQL expert", system_prompt)
+        self.assertIn("Tables: users", system_prompt)
+        self.assertIn("Schema: id: Int64", system_prompt)
 
     def test_non_empty_system_prompt(self):
         """Test for non-empty system prompt."""
@@ -294,12 +300,16 @@ class TestSystemPrompt(unittest.TestCase):
                 system_prompt.write("Custom instructions\n{SCHEMA_PLACEHOLDER}")
             prompt_path = os.path.abspath("resources/prompt/system_prompt.md")
             with patch("llm_semantic_layer.CONFIG.system_prompt_path", prompt_path):
-                prompt = build_prompt("id: Int64", ["users"], "list users")
+                system_prompt = build_system_prompt("id: Int64", ["users"])
 
-        self.assertIn("Custom instructions", prompt)
-        self.assertIn("'Tables': 'users'", prompt)
-        self.assertIn("'Schema': 'id: Int64'", prompt)
-        self.assertNotIn("Write a DataFusion SQL query", prompt)
+        self.assertIn("Custom instructions", system_prompt)
+        self.assertIn("'Tables': 'users'", system_prompt)
+        self.assertIn("'Schema': 'id: Int64'", system_prompt)
+        self.assertNotIn("Write a DataFusion SQL query", system_prompt)
+
+    def test_user_question_is_in_prompt(self):
+        prompt = build_prompt("id: Int64", ["users"], "list users")
+        self.assertEqual(prompt, "list users")
 
 if __name__ == "__main__":
     unittest.main()

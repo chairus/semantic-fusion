@@ -11,7 +11,7 @@ from pathlib import Path
 CONFIG = load_config()
 
 _DISALLOWED_STATEMENTS = re.compile(
-    r'^\s*(DROP|DELETE|INSERT|UPDATE|CREATE|ALTER|TRUNCATE|EXEC|EXECUTE|GRANT|REVOKE|MERGE)\b',
+    r'^\s*(DROP|DELETE|INSERT|UPDATE|CREATE|ALTER|TRUNCATE|EXEC|EXECUTE|GRANT|REVOKE|MERGE|SHOW)\b',
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -43,9 +43,8 @@ def get_schema_description(ctx):
     schema = ctx.table(tables[0]).schema()
     return str(schema), tables
 
-def build_prompt(schema: str, tables: List[str], user_query: str) -> str:
+def build_system_prompt(schema: str, tables: List[str]) -> str:
     tables_list = ", ".join(tables)
-    
     schema_definition = {
         "Tables": tables_list,
         "Schema": schema
@@ -58,26 +57,35 @@ def build_prompt(schema: str, tables: List[str], user_query: str) -> str:
             content = f.read()
             if content:
                 click.echo(f"Using system prompt.")
-                return content.replace("{SCHEMA_PLACEHOLDER}", str(schema_definition))
+                return content.replace("{SCHEMA_PLACEHOLDER}", str(schema_definition)).rstrip()
             else:
                 click.echo(f"Found empty system prompt, using the default prompt.")
     except FileNotFoundError:
         click.echo(f"System Prompt file doesn't exist, using the default prompt.")
-    
+
     return (
-        f"You are a SQL expert. Given the following.\n\n"
-        f"Tables: {tables_list}\n"
-        f"Schema: {schema}\n\n"
-        f"Write a DataFusion SQL query to answer this question: {user_query}\n\n"
-        f"Return only the SQL query, no explanation."
+        "You are a SQL expert. Generate a valid Apache DataFusion SQL query "
+        "that answers the user's question using the available tables and schema. "
+        f"\n\nTables: {tables_list}\nSchema: {schema}\n\n"
+        "Return only the SQL query, with no explanation."
     )
 
-def send_prompt(prompt: str, model: str = "llama3") -> str:
+def build_prompt(schema: str, tables: List[str], user_query: str) -> str:
+    """Build the user prompt containing only the user's question."""
+    return user_query
+
+
+def send_prompt(prompt: str, model: str = "llama3", system_prompt: str = "") -> str:
     """Generate SQL using the local Ollama server without authentication."""
     try:
         result = requests.post(
             str(CONFIG.api_url),
-            json={"model": model, "prompt": prompt, "stream": False},
+            json={
+                "model": model,
+                "system": system_prompt,
+                "prompt": prompt,
+                "stream": False,
+            },
             timeout=180,
         )
         result.raise_for_status()
@@ -137,14 +145,16 @@ def main(paths: List[str], model: str):
 
     user_query = click.prompt("\nEnter your query")
     prompt = build_prompt(schema, tables, user_query)
+    system_prompt = build_system_prompt(schema, tables)
     click.echo(f"\nPrompt:\n{prompt}")
+    click.echo(f"\nSystem prompt:\n{system_prompt}")
 
     max_attempts = 3
     attempt = 0
     mutating_prompt = prompt
     while True:
         
-        sql_query = send_prompt(mutating_prompt, model)
+        sql_query = send_prompt(mutating_prompt, model, system_prompt)
         click.echo(sql_query)
 
         try:
@@ -165,13 +175,10 @@ def main(paths: List[str], model: str):
 
             click.echo(f"Retrying (attempts={attempt})")
             error_message = str(exc)
-            new_prompt_builder = []
-            new_prompt_builder.append("The previous query (")
-            new_prompt_builder.append(sql_query)
-            new_prompt_builder.append(") failed with this error: ")
-            new_prompt_builder.append(error_message)
-            new_prompt_builder.append(". Please fix the SQL")
-            mutating_prompt = "".join(new_prompt_builder)
+            mutating_prompt = (
+                f"{prompt}\n\nThe previous SQL query ({sql_query}) failed with "
+                f"this error: {error_message}. Please provide a corrected SQL query."
+            )
 
     click.echo("\nResults:")
     result.show()
