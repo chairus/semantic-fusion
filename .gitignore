@@ -7,3 +7,6 @@
 # Auto-generated, compiled Python bytecode
 __pycache__/
 *.py[cod]
+
+# VSCode workspace configs
+*.code-workspace

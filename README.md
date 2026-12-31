@@ -1,32 +1,56 @@
-# The Concept: A tool that allows an LLM to "talk" to disparate data sources (CSV, Parquet, JSON) using DataFusion as the unified execution layer.
+# LLM Semantic Layer
 
-## How it works:
+This command line tool lets you ask questions about local data files. It registers the files as tables in Apache DataFusion, sends the table information and your question to a local Ollama model, then runs the generated SQL in DataFusion.
 
-Currently it can read and parse a few files on multiple file formats, for example it can read and parse N files on 3 file formats (CSV, Parquet and AVRO).
+## Supported files
 
-* DataFusion can register multiple files as tables.
+The tool registers CSV, Parquet, and Avro files. When you give it a directory, it checks files directly inside that directory. It does not search subdirectories.
 
-* Provide the LLM with the schema of these tables.
+## Setup
 
-* The LLM generates a SQL query, and DataFusion executes it across the files without needing a full database setup.
-
-Why it’s cool: It mimics the architecture of modern tools like Wren AI or Spice.ai. It solves the "Small Data" problem where you have 50 CSVs and want to ask, "What was the total revenue across all regions?"
-
-Tech Stack: Python (using datafusion-python), LangChain/LlamaIndex, and any local LLM (like Llama 3 via Ollama).
-
-## How to run it:
-
-Run command: `python3 llm_semantic_layer.py <path_to_data>`
-
-## Local SQL generation
-
-Start Ollama at `http://localhost:11434` and install the model you want to use.
-The CLI sends the generated prompt to `/api/generate` without an API key,
-then validates and executes the returned SQL. Only your question requires input.
+Create and activate a virtual environment, then install the pinned dependencies:
 
 ```bash
-python3 llm_semantic_layer.py --model llama3 resources/data/
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-`--model` defaults to `llama3`; select another model already installed in Ollama
-with this option. Request failures stop the CLI with an error.
+Start Ollama and download a model. The CLI uses `gemma4:12b` by default, so that model must be available locally, or choose another installed model with `--model`.
+
+## Run
+
+Pass one or more files or directories. The CLI asks for a question in the terminal.
+
+```bash
+python llm_semantic_layer.py resources/data/
+python llm_semantic_layer.py --model llama3 resources/data/
+python llm_semantic_layer.py one.csv another.parquet
+```
+
+The tool sends a request to Ollama's generate API. It sends the system instructions in the `system` field and your question in the `prompt` field. DataFusion table names and schema information are included in the system instructions.
+
+If DataFusion cannot run the generated SQL, the CLI sends the SQL error back to the model and asks for a correction. It makes up to three attempts. Before execution, the CLI rejects statements such as `DROP`, `DELETE`, and `SHOW`.
+
+## Configuration
+
+Edit `config.json` to change the Ollama API endpoint or system prompt file:
+
+```json
+{
+  "api_url": "http://localhost:11434/api/generate",
+  "system_prompt_path": "resources/prompt/system_prompt.md"
+}
+```
+
+The application reads and validates this file at startup with Pydantic.
+
+The system prompt file is optional. If it is missing or empty, the application uses built-in instructions. In a custom system prompt, `{SCHEMA_PLACEHOLDER}` is replaced with the table names and schema information.
+
+## Tests
+
+Run the unit and CLI tests from the repository root:
+
+```bash
+python -m unittest discover -s tests -v
+```
